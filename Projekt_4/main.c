@@ -1,75 +1,92 @@
 #include <stdio.h>
-#include <stdbool.h>
 
-// Anfangstemperatur Innen
-const double startTemp = 21;
-// Zeitintervall in Sekunden
-const double zeitSchritt = 60;
-// Wärmeverlustkoeffizient
-const double verlustKoeff = 30;
-// Maximale Heizleistung
-const double maxLeistung = 2000;
-// Wärmekapazität
-const double waermeKap = 4000000;
-// Außentemperatur
-const double aussenTemp = 12;
-// Solltemperatur
-const double sollTemp = 21;
+typedef struct {
+    double kp;
+    double ki;
+    double kd;
+    double dt;
+    double integral;
+    double letzter_fehler;
+} PidRegler;
 
-// PID-Konstanten
-const double kpWert = 20.0;
-const double kiWert = 0.001;
-const double kdWert = 100.0;
+typedef struct {
+    double temperatur;
+    double kapazitaet;
+    double verlustrate;
+    double max_leistung;
+    double aussentemp;
+} RaumModell;
 
-// PID-Zustand
-double fehlerSumme = 0;
-double vorherigerFehler = 0;
-
-// Aktuelle Innentemperatur
-double innenTemp = 21;
-
-// Heizleistung zwischen 0 und 1
-double heizStufe = 0;
-
-double reglerBerechnen(void)
+static double begrenzen(double wert, double min_wert, double max_wert)
 {
-    double fehler = sollTemp - innenTemp;
+    if (wert < min_wert) {
+        return min_wert;
+    }
+    if (wert > max_wert) {
+        return max_wert;
+    }
+    return wert;
+}
 
-    double pAnteil = kpWert * fehler;
+static double pid_aktualisieren(PidRegler *regler, double sollwert, double istwert)
+{
+    double regelabweichung = sollwert - istwert;
 
-    fehlerSumme += fehler * zeitSchritt;
-    double iAnteil = kiWert * fehlerSumme;
+    double anteil_p = regler->kp * regelabweichung;
 
-    double dAnteil = kdWert * (fehler - vorherigerFehler) / zeitSchritt;
+    regler->integral += regelabweichung * regler->dt;
+    double anteil_i = regler->ki * regler->integral;
 
-    vorherigerFehler = fehler;
+    double ableitung = (regelabweichung - regler->letzter_fehler) / regler->dt;
+    double anteil_d = regler->kd * ableitung;
 
-    double stellgroesse = pAnteil + iAnteil + dAnteil;
+    regler->letzter_fehler = regelabweichung;
 
-    stellgroesse = stellgroesse / 100.0;
+    double ausgang_prozent = anteil_p + anteil_i + anteil_d;
+    double stellung = ausgang_prozent * 0.01;
 
-    if (stellgroesse > 1.0)
-        stellgroesse = 1.0;
+    return begrenzen(stellung, 0.0, 1.0);
+}
 
-    if (stellgroesse < 0.0)
-        stellgroesse = 0.0;
+static void raum_fortschreiben(RaumModell *raum, double heizanteil, double dt)
+{
+    double zugeführte_waerme = raum->max_leistung * heizanteil;
+    double abgegebene_waerme = raum->verlustrate * (raum->temperatur - raum->aussentemp);
+    double bilanz = zugeführte_waerme - abgegebene_waerme;
 
-    return stellgroesse;
+    raum->temperatur += (bilanz * dt) / raum->kapazitaet;
 }
 
 int main(void)
 {
-    vorherigerFehler = sollTemp - innenTemp;
+    const double start_temperatur = 21.0;
+    const double soll_temperatur = 21.0;
+    const int minuten_pro_tag = 24 * 60;
+
+    PidRegler regler = {
+        .kp = 20.0,
+        .ki = 0.001,
+        .kd = 100.0,
+        .dt = 60.0,
+        .integral = 0.0,
+        .letzter_fehler = soll_temperatur - start_temperatur
+    };
+
+    RaumModell raum = {
+        .temperatur = start_temperatur,
+        .kapazitaet = 4000000.0,
+        .verlustrate = 30.0,
+        .max_leistung = 2000.0,
+        .aussentemp = 12.0
+    };
 
     printf("Zeit [min];Temperatur [°C];Heizung [%%]\n");
 
-    for (int schritt = 0; schritt < 24 * 60; schritt++)
-    {
-        heizStufe = reglerBerechnen();
+    for (int minute = 0; minute < minuten_pro_tag; ++minute) {
+        double heizgrad = pid_aktualisieren(&regler, soll_temperatur, raum.temperatur);
+        raum_fortschreiben(&raum, heizgrad, regler.dt);
 
-        innenTemp += ((maxLeistung * heizStufe - verlustKoeff * (innenTemp - aussenTemp)) * zeitSchritt) / waermeKap;
-
-        printf("%d;%.4f;%.2f\n", schritt, innenTemp, heizStufe * 100);
+        printf("%d;%.4f;%.2f\n", minute, raum.temperatur, heizgrad * 100.0);
     }
 
     return 0;
